@@ -10,6 +10,8 @@ from src.core.services.story_generation_service import StoryGenerationService
 from src.core.services.validation_service import ValidationService
 import asyncio
 from fastapi import HTTPException
+from src.core.utils.request_utils import generate_request_id
+from src.core.services.redis_service import RedisService
 
 logger = setup_logging("orchestration", "orchestration.log")
 
@@ -19,15 +21,17 @@ class StoryOrchestrationService:
         world_service: WorldGenerationService,
         framework_service: FrameworkGenerationService,
         story_service: StoryGenerationService,
-        validation_service: ValidationService
+        validation_service: ValidationService,
+        redis_service: RedisService
     ):
-        if not all([world_service, framework_service, story_service]):
+        if not all([world_service, framework_service, story_service, redis_service]):
             raise ValueError("All services must be provided")
             
         self.world_service = world_service
         self.framework_service = framework_service
         self.story_service = story_service
         self.validation = validation_service
+        self.redis_service = redis_service
         self.current_state: Dict[str, Any] = {}
         
     async def generate_complete_story(self, prompt: str) -> Dict[str, Any]:
@@ -102,3 +106,36 @@ class StoryOrchestrationService:
         if "bible" in self.current_state:
             return "generating_framework"
         return "generating_bible" 
+
+    async def queue_story_request(self, prompt: str) -> str:
+        """
+        Queue a new story generation request.
+        Returns request ID for status tracking.
+        """
+        try:
+            # Generate unique request ID
+            request_id = generate_request_id()
+            
+            # Queue the request in Redis
+            await self.redis_service.queue_request(request_id, prompt)
+            
+            logger.info(f"Queued story request {request_id}")
+            return request_id
+            
+        except Exception as e:
+            logger.error(f"Error queueing story request: {str(e)}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    async def get_request_status(self, request_id: str) -> Dict[str, Any]:
+        """
+        Get status of a queued story request.
+        """
+        try:
+            status = await self.redis_service.get_request_status(request_id)
+            if not status:
+                raise HTTPException(status_code=404, detail="Request not found")
+            return status
+            
+        except Exception as e:
+            logger.error(f"Error getting request status: {str(e)}")
+            raise HTTPException(status_code=500, detail=str(e)) 
